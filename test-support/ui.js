@@ -20,6 +20,7 @@ function makeUi() {
         className: '',
         style: {},
         disabled: false,
+        hidden: false,
         focus: function () {},
         setAttribute: function (name, value) { this.attributes[name] = value; },
         getAttribute: function (name) { return this.attributes && this.attributes[name]; },

@@ -197,6 +197,9 @@ function updateCartPreview() {
   var listEl = document.getElementById('cart-items-list');
   var feedbackEl = document.getElementById('coupon-feedback');
   var couponCode = document.getElementById('coupon').value;
+  feedbackEl.hidden = true;
+  feedbackEl.className = 'field-hint';
+  feedbackEl.textContent = '';
 
   var totalUnits = 0;
   for (var i = 0; i < items.length; i++) {
@@ -211,7 +214,6 @@ function updateCartPreview() {
     document.getElementById('preview-discount').textContent = '-₹0.00';
     document.getElementById('preview-tax').textContent = '₹0.00';
     document.getElementById('preview-total').textContent = '₹0.00';
-    feedbackEl.textContent = '';
     return;
   }
 
@@ -243,8 +245,11 @@ function updateCartPreview() {
         feedbackEl.className = 'field-hint err';
         feedbackEl.textContent = res.couponStatus.error;
       }
+      feedbackEl.hidden = false;
     } else {
+      feedbackEl.className = 'field-hint';
       feedbackEl.textContent = '';
+      feedbackEl.hidden = true;
     }
   });
 }
