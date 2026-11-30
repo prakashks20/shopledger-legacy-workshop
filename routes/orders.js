@@ -5,6 +5,8 @@ var pricing = require('../lib/pricing');
 var coupons = require('../lib/coupons');
 var orders = require('../lib/orders');
 var ledger = require('../lib/ledger');
+var cart = require('../lib/cart');
+var idempotency = require('../lib/idempotency');
 
 var router = express.Router();
 
@@ -27,103 +29,92 @@ router.get('/orders/:id', function (req, res) {
 });
 
 router.post('/orders', function (req, res) {
-  var db = store.read();
   var body = req.body || {};
-  var items = [];
+  var key = idempotency.getKey(req, body);
+  if (!key) return res.status(400).json({ error: 'Idempotency-Key is required for order checkout' });
+  var result;
+  try {
+    result = store.transaction(function (db) {
+      var replay = idempotency.find(db, 'order', key, body);
+      if (replay.conflict) return { commit: false, value: { status: 409, body: { error: 'Idempotency key was already used with a different request' } } };
+      if (replay.found) return { commit: false, value: { status: 201, body: replay.response } };
 
-  if (!body.items || !body.items.length) {
-    return res.status(400).json({ error: 'Pick at least one item to place an order' });
-  }
+      var resolved = cart.resolveItems(db, body.items);
+      if (!resolved.ok) return { commit: false, value: { status: 400, body: { error: resolved.error } } };
+      var items = resolved.items;
+      var requestedStatus = body.status || 'completed';
+      if (requestedStatus !== 'completed' && requestedStatus !== 'pending') {
+        return { commit: false, value: { status: 400, body: { error: 'Initial status must be completed or pending' } } };
+      }
 
-  for (var i = 0; i < body.items.length; i++) {
-    var p = inventory.find(db.products, body.items[i].id);
-    if (!p) {
-      return res.status(400).json({ error: 'Unknown product ID ' + body.items[i].id });
-    }
-    var q = parseInt(body.items[i].qty, 10);
-    if (!q || q < 1) q = 1;
+      var stock = inventory.check(db.products, items);
+      if (!stock.ok) return { commit: false, value: { status: 409, body: { error: stock.msg } } };
 
-    // Note: hsn is stored on line items; tax slab is resolved via lib/tax.js
-    items.push({
-      id: p.id,
-      sku: p.sku,
-      name: p.name,
-      hsn: p.hsn,
-      price: p.price,
-      qty: q
+      var sub = pricing.subtotal(items);
+      var rawCoupon = coupons.normalizeCode(body.coupon);
+      if (rawCoupon) {
+        var checkCoupon = coupons.validate(rawCoupon, sub);
+        if (!checkCoupon.valid) return { commit: false, value: { status: 400, body: { error: checkCoupon.error } } };
+      }
+
+      var totals = pricing.computeTotals(items, rawCoupon);
+      var paymentMode = (body.paymentMode || 'cash').toLowerCase();
+      var customerName = (body.customer || '').trim() || 'Walk-in';
+      var customerId = body.customerId ? Number(body.customerId) : null;
+
+      if (customerId) {
+        var custObj = ledger.findCustomer(db, customerId);
+        if (custObj) customerName = custObj.name;
+      }
+
+      if (paymentMode === 'khata') {
+        if (!customerId) {
+          return { commit: false, value: { status: 400, body: { error: 'Select a registered Khata customer account for credit billing' } } };
+        }
+        var khataRes = ledger.chargeOrderToKhata(db, customerId, totals.total);
+        if (!khataRes.ok) return { commit: false, value: { status: 409, body: { error: khataRes.error } } };
+      }
+
+      inventory.reserve(db.products, items);
+      var order = orders.add(db, {
+        customer: customerName,
+        customerId: customerId,
+        paymentMode: paymentMode,
+        status: requestedStatus,
+        items: items,
+        coupon: rawCoupon,
+        subtotal: totals.subtotal,
+        discount: totals.discount,
+        tax: totals.tax,
+        total: totals.total
+      });
+      store.appendAudit(db, 'ORDER_CREATED', 'Order #' + order.id + ' (' + customerName + ') ₹' + order.total.toFixed(2));
+      idempotency.save(db, 'order', key, idempotency.fingerprint(body), order);
+      return { commit: true, value: { status: 201, body: order } };
     });
+  } catch (err) {
+    if (err.code === 'DB_LOCK_TIMEOUT') return res.status(503).json({ error: 'Database is busy; please retry this request' });
+    return res.status(500).json({ error: 'Unable to save order' });
   }
-
-  var stock = inventory.check(db.products, items);
-  if (!stock.ok) {
-    return res.status(409).json({ error: stock.msg });
-  }
-
-  var sub = pricing.subtotal(items);
-  var rawCoupon = coupons.normalizeCode(body.coupon);
-  if (rawCoupon) {
-    var checkCoupon = coupons.validate(rawCoupon, sub);
-    if (!checkCoupon.valid) {
-      return res.status(400).json({ error: checkCoupon.error });
-    }
-  }
-
-  var totals = pricing.computeTotals(items, rawCoupon);
-  var paymentMode = (body.paymentMode || 'cash').toLowerCase();
-  var customerName = (body.customer || '').trim() || 'Walk-in';
-  var customerId = body.customerId ? Number(body.customerId) : null;
-
-  if (customerId) {
-    var custObj = ledger.findCustomer(db, customerId);
-    if (custObj) {
-      customerName = custObj.name;
-    }
-  }
-
-  if (paymentMode === 'khata') {
-    if (!customerId) {
-      return res.status(400).json({ error: 'Select a registered Khata customer account for credit billing' });
-    }
-    var khataRes = ledger.chargeOrderToKhata(db, customerId, totals.total);
-    if (!khataRes.ok) {
-      return res.status(409).json({ error: khataRes.error });
-    }
-  }
-
-  inventory.reserve(db.products, items);
-
-  var order = orders.add(db, {
-    customer: customerName,
-    customerId: customerId,
-    paymentMode: paymentMode,
-    status: body.status || 'completed',
-    items: items,
-    coupon: rawCoupon,
-    subtotal: totals.subtotal,
-    discount: totals.discount,
-    tax: totals.tax,
-    total: totals.total
-  });
-
-  store.appendAudit(db, 'ORDER_CREATED', 'Order #' + order.id + ' (' + customerName + ') ₹' + order.total.toFixed(2));
-  store.write(db);
-
-  res.status(201).json(order);
+  res.status(result.status).json(result.body);
 });
 
 router.post('/orders/:id/cancel', function (req, res) {
-  var db = store.read();
   var reason = (req.body && req.body.reason) ? req.body.reason : 'Cancelled from order desk';
-  var result = orders.cancel(db, req.params.id, reason);
-
-  if (!result.ok) {
-    return res.status(400).json({ error: result.error });
+  var outcome;
+  try {
+    outcome = store.transaction(function (db) {
+      var result = orders.cancel(db, req.params.id, reason);
+      if (!result.ok) return { commit: false, value: { error: result.error } };
+      store.appendAudit(db, 'ORDER_CANCELLED', 'Order #' + result.order.id + ' cancelled');
+      return { commit: true, value: result.order };
+    });
+  } catch (err) {
+    if (err.code === 'DB_LOCK_TIMEOUT') return res.status(503).json({ error: 'Database is busy; please retry this request' });
+    return res.status(500).json({ error: 'Unable to cancel order' });
   }
-
-  store.appendAudit(db, 'ORDER_CANCELLED', 'Order #' + result.order.id + ' cancelled');
-  store.write(db);
-
-  res.json(result.order);
+  if (outcome.error) return res.status(400).json(outcome);
+  res.json(outcome);
 });
 
 module.exports = router;
