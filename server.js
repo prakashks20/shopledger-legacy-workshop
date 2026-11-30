@@ -9,6 +9,7 @@ var invoice = require('./lib/invoice');
 
 var productRoutes = require('./routes/products');
 var orderRoutes = require('./routes/orders');
+var dispatchRoutes = require('./routes/dispatch');
 var customerRoutes = require('./routes/customers');
 var reportRoutes = require('./routes/reports');
 
@@ -18,6 +19,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.use('/api', productRoutes);
 app.use('/api', orderRoutes);
+app.use('/api', dispatchRoutes);
 app.use('/api', customerRoutes);
 app.use('/api', reportRoutes);
 
