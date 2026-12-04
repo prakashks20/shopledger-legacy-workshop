@@ -435,6 +435,11 @@ body {
   color: #b45309;
 }
 
+.status-pill.dispatched {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
 .status-pill.cancelled {
   background: #fee2e2;
   color: #b91c1c;
@@ -518,6 +523,7 @@ body {
 }
 
 .promo-chip {
+  appearance: none;
   font-size: 11px;
   font-weight: 700;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -533,6 +539,11 @@ body {
   background: #dbeafe;
   border-color: #2563eb;
   color: #1d4ed8;
+}
+
+.promo-chip:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
 }
 
 .field-hint {
@@ -628,6 +639,24 @@ body {
 
 .btn-primary:hover {
   background: #1d4ed8;
+}
+
+.btn:disabled {
+  cursor: wait;
+  opacity: 0.78;
+}
+
+.button-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: button-spin 0.7s linear infinite;
+}
+
+@keyframes button-spin {
+  to { transform: rotate(360deg); }
 }
 
 .btn-secondary {
